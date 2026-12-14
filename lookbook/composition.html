@@ -18,6 +18,9 @@
     <!-- QR Code library -->
     <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
 
+    <!-- GIF encoder -->
+    <script src="https://cdn.jsdelivr.net/npm/gif.js@0.2.0/dist/gif.js"></script>
+
     <style>
         * {
             margin: 0;
@@ -26,7 +29,7 @@
         }
 
         body {
-            background: #000;
+            background: #fff;
             overflow: hidden;
             font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
         }
@@ -61,9 +64,9 @@
         }
 
         .btn {
-            background: rgba(255, 255, 255, 0.1);
-            border: 1px solid rgba(255, 255, 255, 0.3);
-            color: white;
+            background: rgba(0, 0, 0, 0.05);
+            border: 1px solid rgba(0, 0, 0, 0.2);
+            color: #333;
             padding: 10px 20px;
             cursor: pointer;
             font-size: 14px;
@@ -74,16 +77,16 @@
         }
 
         .btn:hover {
-            background: white;
-            border-color: white;
-            color: black;
+            background: #333;
+            border-color: #333;
+            color: white;
         }
 
         .btn.primary,
         .btn.selected {
-            background: white;
-            border-color: white;
-            color: black;
+            background: #333;
+            border-color: #333;
+            color: white;
         }
 
         /* Info panel */
@@ -91,7 +94,7 @@
             position: fixed;
             top: 20px;
             left: 20px;
-            color: white;
+            color: #333;
             font-size: 12px;
             max-width: 300px;
             z-index: 100;
@@ -109,7 +112,7 @@
 
         #info .transcription {
             font-style: italic;
-            color: rgba(255, 255, 255, 0.6);
+            color: rgba(0, 0, 0, 0.5);
             margin-top: 8px;
             line-height: 1.4;
         }
@@ -122,7 +125,7 @@
         }
 
         .keyword {
-            background: rgba(236, 72, 153, 0.3);
+            background: rgba(0, 0, 0, 0.08);
             padding: 4px 8px;
             font-size: 10px;
             text-transform: uppercase;
@@ -143,7 +146,7 @@
             transition: all 0.3s ease;
             background: linear-gradient(
                 to right,
-                rgba(0, 0, 0, 0.4) 0%,
+                rgba(0, 0, 0, 0.03) 0%,
                 rgba(0, 0, 0, 0) 100%
             );
             opacity: 0.3;
@@ -158,7 +161,7 @@
             left: 0;
             background: linear-gradient(
                 to right,
-                rgba(0, 0, 0, 0.5) 0%,
+                rgba(0, 0, 0, 0.05) 0%,
                 rgba(0, 0, 0, 0) 100%
             );
         }
@@ -167,7 +170,7 @@
             right: 0;
             background: linear-gradient(
                 to left,
-                rgba(0, 0, 0, 0.5) 0%,
+                rgba(0, 0, 0, 0.05) 0%,
                 rgba(0, 0, 0, 0) 100%
             );
         }
@@ -175,8 +178,7 @@
         .nav-arrow svg {
             width: 60px;
             height: 60px;
-            fill: white;
-            filter: drop-shadow(0 2px 10px rgba(0,0,0,0.5));
+            fill: #999;
             transition: transform 0.2s ease;
         }
 
@@ -198,7 +200,7 @@
             top: 50%;
             left: 50%;
             transform: translate(-50%, -50%);
-            color: white;
+            color: #333;
             font-size: 14px;
             text-transform: uppercase;
             letter-spacing: 2px;
@@ -214,7 +216,7 @@
             position: fixed;
             bottom: 20px;
             right: 20px;
-            color: rgba(255, 255, 255, 0.5);
+            color: rgba(0, 0, 0, 0.3);
             font-size: 12px;
             z-index: 100;
             font-family: monospace;
@@ -288,6 +290,7 @@
         <button class="btn" id="btn-orbit">Free Orbit</button>
         <button class="btn primary" id="btn-snap">Snap to View</button>
         <button class="btn" id="btn-share">Share</button>
+        <button class="btn" id="btn-gif">Save GIF</button>
     </div>
 
     <!-- QR Code Overlay -->
@@ -315,6 +318,7 @@
     <div id="counter" class="hidden"></div>
 
     <script type="module">
+        import * as THREE from 'three';
         import { AnamorphicScene } from './static/js/AnamorphicScene.js';
         import { CompositionLoader } from './static/js/CompositionLoader.js';
         import { ScreenshotCapture } from './static/js/ScreenshotCapture.js';
@@ -450,6 +454,8 @@
                 scene.snapToAnamorphicView();
             } else if (e.key === 'p' || e.key === 'P') {
                 screenshot.captureHighRes(4096, 4096);
+            } else if (e.key === 'g' || e.key === 'G') {
+                captureGIF();
             }
         });
 
@@ -502,6 +508,125 @@
         function hideShareQR() {
             document.getElementById('qr-overlay').classList.remove('visible');
         }
+
+        // GIF capture - seamless 360° loop
+        async function captureGIF() {
+            const btn = document.getElementById('btn-gif');
+            btn.textContent = 'Capturing...';
+            btn.disabled = true;
+
+            const SIZE = 800;
+            const TOTAL_FRAMES = 120;
+            const FRAME_DELAY = Math.round(1000 / 30);
+
+            // Save renderer state
+            const originalSize = scene.renderer.getSize(new THREE.Vector2());
+            const originalPixelRatio = scene.renderer.getPixelRatio();
+            const originalAspect = scene.camera.aspect;
+
+            // Find the mesh element
+            let targetMesh = null;
+            for (const el of scene.elements) {
+                if (el.userData.animator) {
+                    targetMesh = el;
+                    break;
+                }
+            }
+            if (!targetMesh) {
+                btn.textContent = 'Save GIF';
+                btn.disabled = false;
+                return;
+            }
+
+            const originalRotationY = targetMesh.rotation.y;
+
+            // Pause animator so it doesn't interfere with manual rotation
+            const animator = targetMesh.userData.animator;
+            if (animator) {
+                targetMesh.userData._animatorBackup = animator;
+                targetMesh.userData.animator = null;
+            }
+            const animatorIndex = scene.meshAnimators.indexOf(animator);
+            if (animatorIndex >= 0) {
+                scene.meshAnimators.splice(animatorIndex, 1);
+            }
+            // Also remove from animatedElements to stop userData.update closure
+            const animElemIndex = scene.animatedElements.indexOf(targetMesh);
+            if (animElemIndex >= 0) {
+                scene.animatedElements.splice(animElemIndex, 1);
+            }
+
+            // Configure renderer for square capture
+            scene.renderer.setSize(SIZE, SIZE);
+            scene.renderer.setPixelRatio(1);
+            scene.camera.aspect = 1;
+            scene.camera.updateProjectionMatrix();
+
+            // Create GIF encoder
+            const gif = new GIF({
+                workers: 2,
+                quality: 10,
+                width: SIZE,
+                height: SIZE,
+                repeat: 0,
+                workerScript: './static/js/gif.worker.js'
+            });
+
+            // Capture frames
+            for (let i = 0; i < TOTAL_FRAMES; i++) {
+                targetMesh.rotation.y = (i / TOTAL_FRAMES) * Math.PI * 2;
+                scene.renderer.render(scene.scene, scene.camera);
+                gif.addFrame(scene.renderer.domElement, { delay: FRAME_DELAY, copy: true });
+
+                btn.textContent = `${Math.round((i / TOTAL_FRAMES) * 100)}%`;
+
+                if (i % 10 === 0) {
+                    await new Promise(r => setTimeout(r, 0));
+                }
+            }
+
+            // Restore renderer state
+            targetMesh.rotation.y = originalRotationY;
+            scene.renderer.setSize(originalSize.x, originalSize.y);
+            scene.renderer.setPixelRatio(originalPixelRatio);
+            scene.camera.aspect = originalAspect;
+            scene.camera.updateProjectionMatrix();
+
+            // Restore animator
+            if (targetMesh.userData._animatorBackup) {
+                targetMesh.userData.animator = targetMesh.userData._animatorBackup;
+                scene.meshAnimators.push(targetMesh.userData.animator);
+                scene.animatedElements.push(targetMesh);
+                delete targetMesh.userData._animatorBackup;
+            }
+
+            // Encode
+            btn.textContent = 'Encoding...';
+
+            gif.on('error', (err) => {
+                console.error('GIF encoding failed:', err);
+                btn.textContent = 'Save GIF';
+                btn.disabled = false;
+            });
+
+            gif.on('finished', (blob) => {
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `dreamwear_${compositionId}_360.gif`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+
+                btn.textContent = 'Save GIF';
+                btn.disabled = false;
+            });
+
+            gif.render();
+        }
+
+        document.getElementById('btn-gif').addEventListener('click', captureGIF);
 
         // Browser back/forward handling
         window.addEventListener('popstate', (e) => {

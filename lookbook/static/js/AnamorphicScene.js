@@ -12,21 +12,6 @@ import { ElementFactory } from './ElementFactory.js';
 import { PostProcessingManager } from './effects/PostProcessingManager.js';
 import { PointCloudDissolver } from './effects/PointCloudDissolver.js';
 
-// Bold color palette from reference images
-const BOLD_COLORS = [
-    0xFF1493, // Deep Pink
-    0x00CED1, // Dark Turquoise
-    0xFFD700, // Gold
-    0xFF4500, // Orange Red
-    0x9400D3, // Dark Violet
-    0x00FF7F, // Spring Green
-    0xFF6347, // Tomato
-    0x1E90FF, // Dodger Blue
-    0xFF69B4, // Hot Pink
-    0x32CD32, // Lime Green
-    0x8b5cf6, // Purple (from existing CSS)
-    0xec4899, // Pink (from existing CSS)
-];
 
 export class AnamorphicScene {
     constructor(container) {
@@ -63,9 +48,7 @@ export class AnamorphicScene {
 
     initScene() {
         this.scene = new THREE.Scene();
-
-        // Default bold background
-        this.setBackgroundColor(BOLD_COLORS[Math.floor(Math.random() * BOLD_COLORS.length)]);
+        this.setBackgroundColor(0xffffff);
     }
 
     initCamera() {
@@ -149,15 +132,9 @@ export class AnamorphicScene {
             this.camera
         );
 
-        // Apply dreamy preset by default
-        this.postProcessingManager.applyPreset('dreamy');
-
-        // Legacy settings object for compatibility
-        this.postProcessing = {
-            bloom: true,
-            chromaticAberration: 0.5,
-            vignette: true
-        };
+        // Disable all post-processing for clean presentation
+        this.postProcessingManager.applyPreset('none');
+        this.postProcessingManager.setEnabled(false);
     }
 
     /**
@@ -187,14 +164,8 @@ export class AnamorphicScene {
         // Clear existing elements
         this.clearElements();
 
-        // Set background
-        if (config.background?.color) {
-            const color = new THREE.Color(config.background.color);
-            this.setBackgroundColor(color.getHex());
-        } else {
-            // Random bold color
-            this.setBackgroundColor(BOLD_COLORS[Math.floor(Math.random() * BOLD_COLORS.length)]);
-        }
+        // Always white background
+        this.setBackgroundColor(0xffffff);
 
         // Set anamorphic camera position
         if (config.camera?.position) {
@@ -202,13 +173,15 @@ export class AnamorphicScene {
             this.camera.position.copy(this.anamorphicPosition);
         }
 
-        // Apply global effects configuration
-        if (config.effects) {
-            this._applyEffectsConfig(config.effects);
-        }
-
-        // Load all elements
+        // Load only mesh elements (skip text, shaders, images, effects)
         for (const elementConfig of config.elements || []) {
+            if (elementConfig.type !== 'glb_mesh') {
+                continue;
+            }
+
+            // Force turntable animation
+            elementConfig.animationPreset = 'turntable';
+
             try {
                 const element = await this.elementFactory.create(elementConfig);
 
@@ -231,11 +204,6 @@ export class AnamorphicScene {
                     // Make image planes billboard (face camera)
                     if (elementConfig.type === 'image_plane' && elementConfig.billboard !== false) {
                         this.projector.makeBillboard(element);
-                    }
-
-                    // Apply point cloud effect to meshes if configured
-                    if (elementConfig.type === 'glb_mesh' && elementConfig.pointCloud?.enabled) {
-                        await this._applyPointCloudEffect(element, elementConfig.pointCloud);
                     }
 
                     // Add to scene

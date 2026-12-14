@@ -202,9 +202,6 @@ export class MeshAnimator {
         const angle = this.time * rotationSpeed;
         this.mesh.rotateOnAxis(rotationAxis, angle);
         
-        // Add secondary wobble
-        this.mesh.rotateX(Math.sin(this.time * rotationSpeed * 0.5) * 0.05);
-        this.mesh.rotateZ(Math.cos(this.time * rotationSpeed * 0.3) * 0.05);
     }
 
     /**
@@ -354,6 +351,15 @@ export class MeshAnimator {
                 breatheAmplitude: 0.01,
                 rotationEnabled: true,
                 rotationSpeed: 0.05
+            },
+            'turntable': {
+                floatEnabled: false,
+                breatheEnabled: false,
+                glitchEnabled: false,
+                dissolveEnabled: false,
+                rotationEnabled: true,
+                rotationSpeed: 0.3,
+                rotationAxis: new THREE.Vector3(0, 1, 0)
             }
         };
         
