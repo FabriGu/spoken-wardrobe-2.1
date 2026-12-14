@@ -84,8 +84,10 @@ def describe_garment(transcript):
         req = urllib.request.Request(OLLAMA + "/api/generate", body, {"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=15) as r:  # ponytail: busy/cold Ollama falls back to template
             desc = json.loads(r.read())["response"].strip().strip('"')
+        if not desc:
+            raise ValueError("empty LLM response")
         return desc, "ollama:llama3.2"
-    except OSError as e:   # server not running / unreachable
+    except (OSError, KeyError, ValueError) as e:   # not running / busy / model missing / empty
         print(f"  Ollama unavailable ({e.__class__.__name__}); using transcript as-is")
         return strip_filler(transcript), "template"
 
@@ -180,7 +182,12 @@ def serve(out_dir, video):
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     rel = out_dir.relative_to(ROOT)
-    url = f"http://127.0.0.1:{port}/demo/web/?garment=/{rel}/garment.png&video=/{Path(video).resolve().relative_to(ROOT)}"
+    try:
+        vid = "/" + str(Path(video).resolve().relative_to(ROOT))
+    except ValueError:   # the server only exposes the repo, so fall back to the live camera
+        print(f"  {video} is outside the repo; viewer will use the webcam")
+        vid = "webcam"
+    url = f"http://127.0.0.1:{port}/demo/web/?garment=/{rel}/garment.png&video={vid}"
     print(f"\nBrowser viewer: {url}\n(add &video=webcam for the live camera; Ctrl-C to stop)")
     webbrowser.open(url)
     try:
