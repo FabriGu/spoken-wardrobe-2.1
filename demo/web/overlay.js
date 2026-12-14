@@ -1,5 +1,5 @@
 // Overlay math for the browser viewer — mirrors demo/overlay.py (keep knobs in sync). Tested by overlay.test.mjs.
-export const SMOOTH = 0.5, MIN_VIS = 0.5, REST_ELBOW = 0.5;
+export const SMOOTH = 0.5, MIN_VIS = 0.5, REST_ELBOW = 0.5, ARM_WIDTH = 0.25, HAND = 0.35, PERSON = 0.5;
 
 // affine mapping 3 src points to 3 dst points -> canvas setTransform order [a, b, c, d, e, f]
 export function affine(s, d) {
@@ -20,14 +20,51 @@ export const apply = ([a, b, c, d, e, f], [x, y]) => [a * x + c * y + e, b * x +
 const sub = (p, q) => [p[0] - q[0], p[1] - q[1]], add = (p, q) => [p[0] + q[0], p[1] + q[1]];
 const mul = (p, k) => [p[0] * k, p[1] * k], perp = p => [-p[1], p[0]], norm = p => Math.hypot(p[0], p[1]);
 
-// MediaPipe landmarks -> [image-left shoulder, image-right shoulder, mid-hip, image-left elbow, image-right elbow]
+// MediaPipe landmarks -> [image-left shoulder, image-right shoulder, mid-hip, image-left elbow, image-right elbow,
+//   image-left wrist, image-right wrist]; a hidden wrist collapses onto its elbow (no occlusion that side)
 export function bodyPoints(lm, w, h) {
   const v = i => lm[i].visibility, P = i => [lm[i].x * w, lm[i].y * h];
   if (Math.min(v(11), v(12)) < MIN_VIS || Math.max(v(23), v(24)) < MIN_VIS) return null;
   const hip = mul(add(P(23), P(24)), 0.5);
   const down = mul(sub(hip, mul(add(P(11), P(12)), 0.5)), REST_ELBOW);
   const elbow = (e, s) => v(e) >= MIN_VIS ? P(e) : add(P(s), down);
-  return [P(12), P(11), hip, elbow(14, 12), elbow(13, 11)];   // person's right side is on the image left
+  const el = elbow(14, 12), er = elbow(13, 11), wrist = (i, e) => v(i) >= MIN_VIS ? P(i) : e;
+  return [P(12), P(11), hip, el, er, wrist(16, el), wrist(15, er)];   // person's right side is on the image left
+}
+
+// forearm + hand capsules [start, end, radius] for arms with a visible wrist
+export function armCapsules(pts) {
+  const r = ARM_WIDTH * norm(sub(pts[1], pts[0])) / 2;
+  return [[pts[3], pts[5]], [pts[4], pts[6]]].filter(([e, w]) => norm(sub(w, e)) > 1)
+    .map(([e, w]) => [e, add(w, mul(sub(w, e), HAND)), r]);
+}
+
+// segmentation mask (Float32Array, 0..1) -> RGBA bytes whose alpha marks the person
+export function maskAlpha(f) {
+  const px = new Uint8ClampedArray(f.length * 4);
+  for (let i = 0; i < f.length; i++) px[i * 4 + 3] = f[i] > PERSON ? 255 : 0;
+  return px;
+}
+
+// redraw the person's forearms/hands (capsule AND mask) from the video on top of the garment
+let off;
+export function drawArms(ctx, video, mask, pts, w, h) {
+  const caps = armCapsules(pts);
+  if (!caps.length || !mask) return;
+  off ??= new OffscreenCanvas(w, h);
+  if (off.width !== w) { off.width = w; off.height = h; }
+  const o = off.getContext("2d");
+  o.globalCompositeOperation = "source-over";
+  o.putImageData(new ImageData(maskAlpha(mask), w, h), 0, 0);
+  o.globalCompositeOperation = "destination-in";
+  o.lineCap = "round";
+  o.lineWidth = 2 * caps[0][2];   // same radius for both arms
+  o.beginPath();
+  for (const [a, b] of caps) { o.moveTo(...a); o.lineTo(...b); }
+  o.stroke();
+  o.globalCompositeOperation = "source-in";
+  o.drawImage(video, 0, 0, w, h);
+  ctx.drawImage(off, 0, 0);
 }
 
 // rotate + uniform scale the sleeve about its shoulder so shoulder->cuff follows shoulder->elbow

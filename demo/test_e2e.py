@@ -24,6 +24,7 @@ class EndToEnd(unittest.TestCase):
             self.assertIn(stage, t)
         self.assertEqual(t["frames"], 45)
         self.assertGreater(t["frames_with_pose"], 0)
+        self.assertIn("frames_occluded", t)       # segmentation-mask arm occlusion ran
         self.assertIn("jacket", json.loads((out / "garment.json").read_text())["transcript"].lower())
 
 

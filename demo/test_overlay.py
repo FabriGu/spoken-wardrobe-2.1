@@ -2,8 +2,8 @@
 import unittest
 
 import numpy as np
-from overlay import (body_anchors, composite, cutout, garment_anchors, garment_kind, garment_rig,
-                     silhouette_mask)
+from overlay import (arm_capsules, body_anchors, composite, cutout, garment_anchors, garment_kind, garment_rig,
+                     occlude, silhouette_mask)
 
 
 class Overlay(unittest.TestCase):
@@ -69,6 +69,44 @@ class Overlay(unittest.TestCase):
         p = body_anchors(lm, 100, 100)
         self.assertTrue(np.allclose(p[4], [90, 30]), p[4])
         self.assertTrue(np.allclose(p[3], [40, 50]), "hidden elbow hangs half a torso below the shoulder")
+
+
+    def test_forearm_in_front_of_garment(self):
+        size = 100
+        rgba = np.dstack([np.full((size, size, 3), 200, np.uint8), silhouette_mask("top", size)])
+        frame = np.zeros((400, 400, 3), np.uint8)
+        frame[170:186, 150:260] = (0, 255, 0)                  # the person's forearm across the chest
+        person = np.zeros((400, 400), np.float32)
+        person[170:186, 150:260] = 1
+        person[100:300, 150:250] = 1                           # torso is "person" too: must NOT punch through
+        # image-left elbow (150,220) -> wrist (220,178): forearm raised across the chest
+        pts = np.float32([[150, 100], [250, 100], [200, 250], [150, 220], [260, 220], [220, 178], [260, 300]])
+        caps = arm_capsules(pts)
+        self.assertEqual(len(caps), 2)
+        (a, b, r), _ = caps
+        self.assertTrue(np.allclose(a, [150, 220]) and r > 0)
+        self.assertGreater(np.linalg.norm(b - a), np.linalg.norm(pts[5] - pts[3]), "capsule reaches past the wrist (hand)")
+
+        dressed = composite(frame, rgba, garment_rig("top", size), pts)
+        self.assertEqual(dressed[178, 200].tolist(), [200, 200, 200], "garment covers the arm before occlusion")
+        out = occlude(dressed, frame, person, pts)
+        self.assertEqual(out[178, 200].tolist(), [0, 255, 0], "forearm drawn in front of the garment")
+        self.assertEqual(out[240, 220].tolist(), [200, 200, 200], "torso outside the forearm stays dressed")
+        self.assertEqual(out[130, 240].tolist(), [200, 200, 200], "person pixels far from the arm stay dressed")
+
+        hidden = pts.copy()
+        hidden[5] = hidden[3]                                   # wrist not visible -> no capsule that side
+        self.assertEqual(len(arm_capsules(hidden)), 1)
+        self.assertEqual(occlude(dressed, frame, person, hidden)[178, 200].tolist(), [200, 200, 200])
+
+    def test_wrists_hidden_collapse_to_elbow(self):
+        lm = [[0.5, 0.5, 1.0]] * 33
+        lm[11], lm[12], lm[23], lm[24] = [0.6, 0.3, 1], [0.4, 0.3, 1], [0.6, 0.7, 1], [0.4, 0.7, 1]
+        lm[13], lm[14], lm[15], lm[16] = [0.7, 0.5, 1], [0.3, 0.5, 1], [0.7, 0.7, 1], [0.3, 0.7, 0.0]
+        p = body_anchors(lm, 100, 100)
+        self.assertEqual(len(p), 7)
+        self.assertTrue(np.allclose(p[6], [70, 70]), "visible image-right wrist (15)")
+        self.assertTrue(np.allclose(p[5], p[3]), "hidden wrist collapses onto its elbow")
 
 
 if __name__ == "__main__":

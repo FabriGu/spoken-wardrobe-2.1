@@ -23,7 +23,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
 from overlay import (body_anchors, composite, cutout, garment_kind, garment_rig,  # noqa: E402
-                     silhouette_mask, smooth)  # noqa: E402
+                     occlude, silhouette_mask, smooth)  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 POSE_MODEL = ROOT / "models" / "pose_landmarker.task"
@@ -125,7 +125,8 @@ def pose_landmarker():
         print(f"  downloading {POSE_URL}")
         urllib.request.urlretrieve(POSE_URL, POSE_MODEL)
     opts = vision.PoseLandmarkerOptions(base_options=BaseOptions(model_asset_path=str(POSE_MODEL)),
-                                        running_mode=vision.RunningMode.VIDEO, num_poses=1)
+                                        running_mode=vision.RunningMode.VIDEO, num_poses=1,
+                                        output_segmentation_masks=True)
     return mp, vision.PoseLandmarker.create_from_options(opts)
 
 
@@ -138,7 +139,7 @@ def overlay_video(video, rgba, rig, out_path, caption, max_frames=0):
     w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     tmp = out_path.with_suffix(".raw.mp4")
     writer = cv2.VideoWriter(str(tmp), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
-    dst, i, hit, frames = None, 0, 0, []
+    dst, i, hit, occ, frames = None, 0, 0, 0, []
     pose_t = 0.0
     while True:
         ok, frame = cap.read()
@@ -149,12 +150,17 @@ def overlay_video(video, rgba, rig, out_path, caption, max_frames=0):
             mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)),
             int(i * 1000 / fps))
         pose_t += time.perf_counter() - t
+        new = None
         if res.pose_landmarks:
             new = body_anchors([[p.x, p.y, p.visibility] for p in res.pose_landmarks[0]], w, h)
             if new is not None:
                 dst, hit = smooth(dst, new), hit + 1
         if dst is not None:   # ponytail: hold last pose when tracking drops; fade-out if it looks bad
+            raw = frame
             frame = composite(frame, rgba, rig, dst)
+            if new is not None and res.segmentation_masks:   # raw points: the mask is this frame's, not smoothed
+                frame = occlude(frame, raw, res.segmentation_masks[0].numpy_view(), new)
+                occ += 1
         cv2.putText(frame, caption[:60], (10, h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
         writer.write(frame)
         frames.append(frame)
@@ -169,7 +175,7 @@ def overlay_video(video, rgba, rig, out_path, caption, max_frames=0):
                     "yuv420p", str(out_path)], check=True)
     tmp.unlink()
     timings["pose_ms_per_frame"] = round(1000 * pose_t / i, 1)
-    timings["frames"], timings["frames_with_pose"] = i, hit
+    timings["frames"], timings["frames_with_pose"], timings["frames_occluded"] = i, hit, occ
     return frames[i // 2]
 
 

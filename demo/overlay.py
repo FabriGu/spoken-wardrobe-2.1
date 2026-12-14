@@ -19,6 +19,9 @@ ANCHORS = {
 # shoulder->elbow direction. CUFFS = middle of each sleeve end [image-left, image-right].
 SLEEVES = {"top": {"split": (.30, .70), "cuffs": [(.16, .36), (.84, .36)]}}
 REST_ELBOW = 0.5            # hidden elbow -> this fraction of the torso length below its shoulder
+ARM_WIDTH = 0.25           # forearm capsule width, fraction of shoulder width (occlusion)
+HAND = 0.35                # capsule reaches past the wrist by this fraction of the forearm (covers the hand)
+PERSON = 0.5               # segmentation-mask threshold
 SMOOTH = 0.5                # EMA weight for new landmarks (1 = no smoothing)
 MIN_VIS = 0.5
 
@@ -70,8 +73,9 @@ def garment_rig(kind, size):
 
 
 def body_anchors(lm, w, h):
-    """MediaPipe normalized landmarks (33 x [x, y, vis]) -> 5 frame-pixel points, or None:
-    [image-left shoulder, image-right shoulder, mid-hip, image-left elbow, image-right elbow].
+    """MediaPipe normalized landmarks (33 x [x, y, vis]) -> 7 frame-pixel points, or None:
+    [image-left shoulder, image-right shoulder, mid-hip, image-left elbow, image-right elbow,
+     image-left wrist, image-right wrist]. A hidden wrist collapses onto its elbow (= no occlusion).
     Facing the camera, the person's RIGHT side (12, 14) is on the image left."""
     pts = np.float32([[p[0] * w, p[1] * h] for p in lm])
     vis = [p[2] for p in lm]
@@ -80,7 +84,31 @@ def body_anchors(lm, w, h):
     hip = (pts[23] + pts[24]) / 2
     down = REST_ELBOW * (hip - (pts[11] + pts[12]) / 2)
     elbow = lambda e, s: pts[e] if vis[e] >= MIN_VIS else pts[s] + down  # noqa: E731
-    return np.float32([pts[12], pts[11], hip, elbow(14, 12), elbow(13, 11)])
+    el, er = elbow(14, 12), elbow(13, 11)
+    wrist = lambda wi, e: pts[wi] if vis[wi] >= MIN_VIS else e  # noqa: E731
+    return np.float32([pts[12], pts[11], hip, el, er, wrist(16, el), wrist(15, er)])
+
+
+def arm_capsules(pts):
+    """Forearm+hand capsules (start, end, radius) in frame pixels for arms whose wrist is visible."""
+    r = ARM_WIDTH * np.linalg.norm(pts[1] - pts[0]) / 2
+    caps = []
+    for e, wr in ((pts[3], pts[5]), (pts[4], pts[6])):
+        if np.linalg.norm(wr - e) > 1:
+            caps.append((np.float32(e), np.float32(wr + HAND * (wr - e)), float(r)))
+    return caps
+
+
+def occlude(out_bgr, frame_bgr, person_mask, pts):
+    """Put the person's forearms/hands back in front of the garment: capsule AND segmentation mask."""
+    caps = arm_capsules(pts)
+    if not caps:
+        return out_bgr
+    arm = np.zeros(out_bgr.shape[:2], np.uint8)
+    for a, b, r in caps:
+        cv2.line(arm, tuple(int(v) for v in a), tuple(int(v) for v in b), 255, max(1, round(2 * r)), cv2.LINE_AA)
+    a = (arm.astype(np.float32) / 255 * (person_mask > PERSON))[..., None]
+    return (out_bgr * (1 - a) + frame_bgr * a).astype(np.uint8)
 
 
 def smooth(prev, new):

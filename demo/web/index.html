@@ -24,7 +24,7 @@
 <script type="module">
 // Usage: /demo/web/?garment=/output/demo/<ts>/garment.png&video=/fixtures/body.mp4   (video=webcam for live)
 import { FilesetResolver, PoseLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
-import { bodyPoints, drawGarment, smooth } from "./overlay.js";
+import { bodyPoints, drawArms, drawGarment, smooth } from "./overlay.js";
 
 const q = new URLSearchParams(location.search);
 const garmentUrl = q.get("garment");
@@ -51,7 +51,7 @@ await video.play().catch(e => fail("video: " + e.message));
 const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
 const pose = await PoseLandmarker.createFromOptions(vision, {
   baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task", delegate: "GPU" },
-  runningMode: "VIDEO", numPoses: 1,
+  runningMode: "VIDEO", numPoses: 1, outputSegmentationMasks: true,
 });
 
 let dst = null, frames = 0, t0 = performance.now(), lastTs = -1;
@@ -63,10 +63,14 @@ function loop() {
     lastTs = ts;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(video, 0, 0, w, h);
-    const lm = pose.detectForVideo(video, ts).landmarks[0];
+    const res = pose.detectForVideo(video, ts), lm = res.landmarks[0], seg = res.segmentationMasks?.[0];
     const next = lm && bodyPoints(lm, w, h);
     if (next) dst = smooth(dst, next);
     if (dst) drawGarment(ctx, garment, meta, dst);
+    // arms in front of the garment: raw (unsmoothed) points, because the mask is this frame's
+    // ponytail: assumes mask size == video size (true for tasks-vision 0.10.14); scale capsules if that changes
+    if (dst && next && seg && seg.width === w) drawArms(ctx, video, seg.getAsFloat32Array(), next, seg.width, seg.height);
+    res.segmentationMasks?.forEach(m => m.close());
     frames++;
     status.textContent = `${meta.description} · ${(1000 * frames / (performance.now() - t0)).toFixed(0)} fps`;
   }
