@@ -22,7 +22,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-from overlay import (body_anchors, composite, cutout, garment_anchors, garment_kind,  # noqa: E402
+from overlay import (body_anchors, composite, cutout, garment_kind, garment_rig,  # noqa: E402
                      silhouette_mask, smooth)  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -129,7 +129,7 @@ def pose_landmarker():
     return mp, vision.PoseLandmarker.create_from_options(opts)
 
 
-def overlay_video(video, rgba, src_pts, out_path, caption, max_frames=0):
+def overlay_video(video, rgba, rig, out_path, caption, max_frames=0):
     mp, landmarker = pose_landmarker()
     cap = cv2.VideoCapture(str(video))
     if not cap.isOpened():
@@ -154,7 +154,7 @@ def overlay_video(video, rgba, src_pts, out_path, caption, max_frames=0):
             if new is not None:
                 dst, hit = smooth(dst, new), hit + 1
         if dst is not None:   # ponytail: hold last pose when tracking drops; fade-out if it looks bad
-            frame = composite(frame, rgba, src_pts, dst)
+            frame = composite(frame, rgba, rig, dst)
         cv2.putText(frame, caption[:60], (10, h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
         writer.write(frame)
         frames.append(frame)
@@ -237,14 +237,14 @@ def main():
         # keep only what's inside the (slightly grown) silhouette
         grown = cv2.GaussianBlur(cv2.dilate(mask, np.ones((9, 9), np.uint8)), (7, 7), 0)
         rgba[:, :, 3] = np.minimum(rgba[:, :, 3], grown)
-        src_pts = garment_anchors(kind, rgb.shape[0])
+        rig = garment_rig(kind, rgb.shape[0])
     cv2.imwrite(str(out_dir / "garment.png"), rgba[:, :, [2, 1, 0, 3]])
     (out_dir / "garment.json").write_text(json.dumps({
         "transcript": transcript, "description": desc, "prompt_source": prompt_src,
-        "sd_prompt": sd_prompt, "kind": kind, "anchors": src_pts.tolist()}, indent=2))
+        "sd_prompt": sd_prompt, "kind": kind, **rig}, indent=2))
 
     with timed("overlay_video"):
-        shot = overlay_video(args.video, rgba, src_pts, out_dir / "overlay.mp4", desc, args.max_frames)
+        shot = overlay_video(args.video, rgba, rig, out_dir / "overlay.mp4", desc, args.max_frames)
     cv2.imwrite(str(out_dir / "screenshot.jpg"), shot)
 
     timings["total"] = round(time.perf_counter() - t0, 3)

@@ -2,7 +2,8 @@
 import unittest
 
 import numpy as np
-from overlay import body_anchors, composite, cutout, garment_anchors, garment_kind, silhouette_mask
+from overlay import (body_anchors, composite, cutout, garment_anchors, garment_kind, garment_rig,
+                     silhouette_mask)
 
 
 class Overlay(unittest.TestCase):
@@ -28,14 +29,46 @@ class Overlay(unittest.TestCase):
         lm = [[0.5, 0.5, 1.0]] * 33
         lm[11], lm[12], lm[23], lm[24] = [0.6, 0.3, 1], [0.4, 0.3, 1], [0.58, 0.6, 1], [0.42, 0.6, 1]
         dst = body_anchors(lm, 200, 100)
-        assert np.allclose(dst, [[80, 30], [120, 30], [100, 60]]), dst
+        assert np.allclose(dst[:3], [[80, 30], [120, 30], [100, 60]]), dst
         lm[11] = [0.6, 0.3, 0.1]
         assert body_anchors(lm, 200, 100) is None, "low-visibility shoulder must be rejected"
 
         frame = np.zeros((100, 200, 3), np.uint8)
-        out = composite(frame, rgba, anch, dst)
+        out = composite(frame, rgba, garment_rig("top", 100), dst)
         assert out[45, 100].tolist() != [0, 0, 0], "garment should land on the torso"
         assert out[5, 5].tolist() == [0, 0, 0], "outside the garment stays untouched"
+
+
+    def test_sleeves_follow_arms(self):
+        size = 100
+        rgba = np.dstack([np.full((size, size, 3), 200, np.uint8), silhouette_mask("top", size)])
+        rig = garment_rig("top", size)
+        frame = np.zeros((400, 400, 3), np.uint8)
+        torso = [[150, 100], [250, 100], [200, 250]]          # image-left/right shoulder, mid-hip
+        garment = lambda out, x, y: out[y, x].any()           # noqa: E731
+
+        raised = np.float32(torso + [[50, 100], [350, 100]])   # elbows straight out at shoulder height
+        out = composite(frame, rgba, rig, raised)
+        self.assertTrue(garment(out, 95, 100) and garment(out, 305, 100), "sleeves lie along raised arms")
+        self.assertFalse(garment(out, 110, 145), "no sleeve where the rigid (rest-pose) sleeve would be")
+        self.assertTrue(garment(out, 200, 180), "torso still drawn")
+
+        down = np.float32(torso + [[140, 220], [260, 220]])    # arms hanging
+        out = composite(frame, rgba, rig, down)
+        self.assertTrue(garment(out, 143, 150) and garment(out, 257, 150), "sleeves hang along the arms")
+        self.assertFalse(garment(out, 95, 100))
+
+        dress = garment_rig("dress", size)
+        self.assertEqual(dress["sleeves"], [], "dress has no sleeves -> single torso piece")
+        self.assertEqual(dress["torso"], [0, size])
+
+    def test_elbow_fallback_when_not_visible(self):
+        lm = [[0.5, 0.5, 1.0]] * 33
+        lm[11], lm[12], lm[23], lm[24] = [0.6, 0.3, 1], [0.4, 0.3, 1], [0.6, 0.7, 1], [0.4, 0.7, 1]
+        lm[13], lm[14] = [0.9, 0.3, 1], [0.1, 0.3, 0.0]       # image-right elbow visible, image-left hidden
+        p = body_anchors(lm, 100, 100)
+        self.assertTrue(np.allclose(p[4], [90, 30]), p[4])
+        self.assertTrue(np.allclose(p[3], [40, 50]), "hidden elbow hangs half a torso below the shoulder")
 
 
 if __name__ == "__main__":

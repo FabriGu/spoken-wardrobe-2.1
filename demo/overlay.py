@@ -15,6 +15,10 @@ ANCHORS = {
     "top": [(.33, .17), (.67, .17), (.50, .84)],
     "dress": [(.39, .12), (.61, .12), (.50, .50)],
 }
+# Sleeves: garment columns outside SPLIT are cut off and rotated about the shoulder anchor to follow the
+# shoulder->elbow direction. CUFFS = middle of each sleeve end [image-left, image-right].
+SLEEVES = {"top": {"split": (.30, .70), "cuffs": [(.16, .36), (.84, .36)]}}
+REST_ELBOW = 0.5            # hidden elbow -> this fraction of the torso length below its shoulder
 SMOOTH = 0.5                # EMA weight for new landmarks (1 = no smoothing)
 MIN_VIS = 0.5
 
@@ -52,24 +56,73 @@ def garment_anchors(kind, size):
     return np.float32(ANCHORS[kind]) * size
 
 
+def garment_rig(kind, size):
+    """Everything the warp needs, in garment pixels (also saved to garment.json for the browser viewer)."""
+    a = garment_anchors(kind, size)
+    sl = SLEEVES.get(kind)
+    if not sl:
+        return {"anchors": a.tolist(), "torso": [0, size], "sleeves": []}
+    x0, x1 = (round(v * size) for v in sl["split"])
+    cuffs = (np.float32(sl["cuffs"]) * size).tolist()
+    return {"anchors": a.tolist(), "torso": [x0, x1], "sleeves": [
+        {"side": 0, "x": [0, x0], "shoulder": a[0].tolist(), "cuff": cuffs[0]},
+        {"side": 1, "x": [x1, size], "shoulder": a[1].tolist(), "cuff": cuffs[1]}]}
+
+
 def body_anchors(lm, w, h):
-    """MediaPipe normalized landmarks (33 x [x, y, vis]) -> same 3 points in frame pixels, or None.
-    Facing the camera, the person's RIGHT shoulder (12) is on the image left."""
+    """MediaPipe normalized landmarks (33 x [x, y, vis]) -> 5 frame-pixel points, or None:
+    [image-left shoulder, image-right shoulder, mid-hip, image-left elbow, image-right elbow].
+    Facing the camera, the person's RIGHT side (12, 14) is on the image left."""
     pts = np.float32([[p[0] * w, p[1] * h] for p in lm])
     vis = [p[2] for p in lm]
     if min(vis[11], vis[12]) < MIN_VIS or max(vis[23], vis[24]) < MIN_VIS:
         return None
-    return np.float32([pts[12], pts[11], (pts[23] + pts[24]) / 2])
+    hip = (pts[23] + pts[24]) / 2
+    down = REST_ELBOW * (hip - (pts[11] + pts[12]) / 2)
+    elbow = lambda e, s: pts[e] if vis[e] >= MIN_VIS else pts[s] + down  # noqa: E731
+    return np.float32([pts[12], pts[11], hip, elbow(14, 12), elbow(13, 11)])
 
 
 def smooth(prev, new):
     return new if prev is None else SMOOTH * new + (1 - SMOOTH) * prev
 
 
-def composite(frame_bgr, rgba, src_pts, dst_pts):
-    h, w = frame_bgr.shape[:2]
-    M = cv2.getAffineTransform(src_pts, dst_pts)
-    warped = cv2.warpAffine(rgba, M, (w, h), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0, 0))
+def _perp(v):
+    return np.float32([-v[1], v[0]])
+
+
+def sleeve_transform(sleeve, anchors, dst):
+    """Similarity (rotate + uniform scale) taking the sleeve's shoulder->cuff onto the body's
+    shoulder->elbow direction, keeping the sleeve length at torso scale. Returns a 2x3 affine."""
+    a, side = np.float32(anchors), sleeve["side"]
+    s0, s1 = np.float32(sleeve["shoulder"]), np.float32(sleeve["cuff"])
+    d0, elbow = dst[side], dst[3 + side]
+    k = np.linalg.norm(dst[1] - dst[0]) / np.linalg.norm(a[1] - a[0])
+    u = elbow - d0
+    u = u / (np.linalg.norm(u) or 1)
+    d1 = d0 + u * k * np.linalg.norm(s1 - s0)
+    src = np.float32([s0, s1, s0 + _perp(s1 - s0)])
+    return cv2.getAffineTransform(src, np.float32([d0, d1, d0 + _perp(d1 - d0)]))
+
+
+def _blend(out, piece, M):
+    h, w = out.shape[:2]
+    warped = cv2.warpAffine(piece, M, (w, h), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0, 0))
     a = warped[:, :, 3:4].astype(np.float32) / 255
-    garment_bgr = warped[:, :, 2::-1].astype(np.float32)
-    return (frame_bgr * (1 - a) + garment_bgr * a).astype(np.uint8)
+    return out * (1 - a) + warped[:, :, 2::-1].astype(np.float32) * a
+
+
+def _columns(rgba, x0, x1):
+    piece = rgba.copy()
+    piece[:, :x0, 3] = 0
+    piece[:, x1:, 3] = 0
+    return piece
+
+
+def composite(frame_bgr, rgba, rig, dst):
+    """Sleeves (rotated to follow the arms) first, then the torso (3-point affine) on top of the seams."""
+    out = frame_bgr.astype(np.float32)
+    for sl in rig["sleeves"]:
+        out = _blend(out, _columns(rgba, *sl["x"]), sleeve_transform(sl, rig["anchors"], dst))
+    M = cv2.getAffineTransform(np.float32(rig["anchors"]), np.float32(dst[:3]))
+    return _blend(out, _columns(rgba, *rig["torso"]), M).astype(np.uint8)

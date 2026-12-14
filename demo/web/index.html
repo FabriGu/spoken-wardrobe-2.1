@@ -24,11 +24,11 @@
 <script type="module">
 // Usage: /demo/web/?garment=/output/demo/<ts>/garment.png&video=/fixtures/body.mp4   (video=webcam for live)
 import { FilesetResolver, PoseLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+import { bodyPoints, drawGarment, smooth } from "./overlay.js";
 
 const q = new URLSearchParams(location.search);
 const garmentUrl = q.get("garment");
 const videoSrc = q.get("video") || "webcam";
-const SMOOTH = 0.5, MIN_VIS = 0.5;               // same knobs as demo/overlay.py
 const status = document.getElementById("status");
 const canvas = document.getElementById("out"), ctx = canvas.getContext("2d");
 const video = document.getElementById("vid");
@@ -36,7 +36,7 @@ const video = document.getElementById("vid");
 function fail(msg) { status.textContent = "Error: " + msg; throw new Error(msg); }
 if (!garmentUrl) fail("missing ?garment=… (run: venv/bin/python demo/run.py --serve)");
 
-// garment.json (written by run.py next to garment.png) holds the 3 anchor points
+// garment.json (written by run.py next to garment.png) holds the rig: anchors, torso columns, sleeves
 const meta = await fetch(garmentUrl.replace(/garment\.png$/, "garment.json")).then(r => r.ok ? r.json() : fail("garment.json not found"));
 const garment = new Image();
 garment.src = garmentUrl;
@@ -54,20 +54,6 @@ const pose = await PoseLandmarker.createFromOptions(vision, {
   runningMode: "VIDEO", numPoses: 1,
 });
 
-// affine that maps 3 src points to 3 dst points -> canvas [a, b, c, d, e, f]
-function affine(s, d) {
-  const [[x0, y0], [x1, y1], [x2, y2]] = s;
-  const det = x0 * (y1 - y2) - x1 * (y0 - y2) + x2 * (y0 - y1);
-  const inv = [  // inverse of [[x0 x1 x2],[y0 y1 y2],[1 1 1]]
-    [(y1 - y2) / det, (x2 - x1) / det, (x1 * y2 - x2 * y1) / det],
-    [(y2 - y0) / det, (x0 - x2) / det, (x2 * y0 - x0 * y2) / det],
-    [(y0 - y1) / det, (x1 - x0) / det, (x0 * y1 - x1 * y0) / det],
-  ];
-  const row = k => [0, 1, 2].map(j => d[0][k] * inv[0][j] + d[1][k] * inv[1][j] + d[2][k] * inv[2][j]);
-  const [a, c, e] = row(0), [b, dd, f] = row(1);
-  return [a, b, c, dd, e, f];
-}
-
 let dst = null, frames = 0, t0 = performance.now(), lastTs = -1;
 function loop() {
   const w = video.videoWidth, h = video.videoHeight;
@@ -78,13 +64,9 @@ function loop() {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(video, 0, 0, w, h);
     const lm = pose.detectForVideo(video, ts).landmarks[0];
-    if (lm && Math.min(lm[11].visibility, lm[12].visibility) >= MIN_VIS && Math.max(lm[23].visibility, lm[24].visibility) >= MIN_VIS) {
-      const P = i => [lm[i].x * w, lm[i].y * h];
-      const hip = [(lm[23].x + lm[24].x) / 2 * w, (lm[23].y + lm[24].y) / 2 * h];
-      const next = [P(12), P(11), hip];   // person's right shoulder is on the image left
-      dst = dst ? dst.map((p, i) => p.map((v, k) => SMOOTH * next[i][k] + (1 - SMOOTH) * v)) : next;
-    }
-    if (dst) { ctx.setTransform(...affine(meta.anchors, dst)); ctx.drawImage(garment, 0, 0); }
+    const next = lm && bodyPoints(lm, w, h);
+    if (next) dst = smooth(dst, next);
+    if (dst) drawGarment(ctx, garment, meta, dst);
     frames++;
     status.textContent = `${meta.description} · ${(1000 * frames / (performance.now() - t0)).toFixed(0)} fps`;
   }
