@@ -129,7 +129,7 @@ def pose_landmarker():
     return mp, vision.PoseLandmarker.create_from_options(opts)
 
 
-def overlay_video(video, rgba, src_pts, out_path, caption):
+def overlay_video(video, rgba, src_pts, out_path, caption, max_frames=0):
     mp, landmarker = pose_landmarker()
     cap = cv2.VideoCapture(str(video))
     if not cap.isOpened():
@@ -142,7 +142,7 @@ def overlay_video(video, rgba, src_pts, out_path, caption):
     pose_t = 0.0
     while True:
         ok, frame = cap.read()
-        if not ok:
+        if not ok or (max_frames and i >= max_frames):
             break
         t = time.perf_counter()
         res = landmarker.detect_for_video(
@@ -207,10 +207,12 @@ def main():
     ap.add_argument("--text", help="skip ASR and use this description")
     ap.add_argument("--video", default=str(ROOT / "fixtures/body.mp4"))
     ap.add_argument("--serve", action="store_true", help="open the browser viewer afterwards")
+    ap.add_argument("--out", help="output dir (default output/demo/<timestamp>)")
+    ap.add_argument("--max-frames", type=int, default=0, help="stop after N video frames (0 = all)")
     args = ap.parse_args()
 
-    out_dir = ROOT / "output/demo" / datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_dir.mkdir(parents=True)
+    out_dir = Path(args.out).resolve() if args.out else ROOT / "output/demo" / datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
 
     if args.text:
@@ -242,7 +244,7 @@ def main():
         "sd_prompt": sd_prompt, "kind": kind, "anchors": src_pts.tolist()}, indent=2))
 
     with timed("overlay_video"):
-        shot = overlay_video(args.video, rgba, src_pts, out_dir / "overlay.mp4", desc)
+        shot = overlay_video(args.video, rgba, src_pts, out_dir / "overlay.mp4", desc, args.max_frames)
     cv2.imwrite(str(out_dir / "screenshot.jpg"), shot)
 
     timings["total"] = round(time.perf_counter() - t0, 3)
