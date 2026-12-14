@@ -24,6 +24,7 @@ Thumbs.db
 
 # Output directories
 output/
+.playwright-mcp/
 comfyui_generated_mesh/
 comfyui_generated_images/
 generated_images/

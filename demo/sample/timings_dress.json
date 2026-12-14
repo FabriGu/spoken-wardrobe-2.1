@@ -1,0 +1,12 @@
+{
+  "prompt": 2.098,
+  "sd_turbo_inference_only": 119.279,
+  "garment_sd_turbo_total": 182.908,
+  "cutout": 0.092,
+  "pose_ms_per_frame": 138.5,
+  "frames": 240,
+  "frames_with_pose": 207,
+  "overlay_video": 46.993,
+  "total": 232.325,
+  "device": "Apple M5 / MPS"
+}

@@ -9,6 +9,7 @@ Everything runs locally (whisper-base, Ollama llama3.2 if running, sd-turbo on M
 """
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
@@ -67,6 +68,13 @@ def transcribe(audio):
     return asr({"raw": audio, "sampling_rate": SR})["text"].strip()
 
 
+def strip_filler(text):
+    """'I want a red silk jacket.' -> 'red silk jacket'"""
+    t = re.sub(r"^\W*(i('d| would)? (want|like|wish for)|give me|make me|show me|can i (get|have))\s+",
+               "", text.strip(), flags=re.I)
+    return re.sub(r"^(a|an|some)\s+", "", t, flags=re.I).rstrip(" .!?")
+
+
 def describe_garment(transcript):
     """Ollama (local LLM) rewrites the transcript into a garment description; template fallback."""
     try:
@@ -74,12 +82,12 @@ def describe_garment(transcript):
                            "Rewrite this as a short visual description of ONE garment "
                            "(max 15 words, no preamble, no quotes): " + transcript}).encode()
         req = urllib.request.Request(OLLAMA + "/api/generate", body, {"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.urlopen(req, timeout=15) as r:  # ponytail: busy/cold Ollama falls back to template
             desc = json.loads(r.read())["response"].strip().strip('"')
         return desc, "ollama:llama3.2"
     except OSError as e:   # server not running / unreachable
         print(f"  Ollama unavailable ({e.__class__.__name__}); using transcript as-is")
-        return transcript.rstrip("."), "template"
+        return strip_filler(transcript), "template"
 
 
 def generate_garment(desc, kind, size=512):
@@ -179,6 +187,10 @@ def serve(out_dir, video):
         threading.Event().wait()
     except KeyboardInterrupt:
         srv.shutdown()
+
+
+assert strip_filler("I want a red silk jacket with gold embroidery.") == "red silk jacket with gold embroidery"
+assert strip_filler("Give me an orange hoodie") == "orange hoodie"
 
 
 def main():

@@ -1,11 +1,34 @@
 # CLAUDE.md
 
-Spoken Wardrobe (DreamWear): speak a dress description → OAK-D/BlazePose body capture → BodyPix mask →
-remote ComfyUI SDXL inpainting → 3D (Rodin API GLB, or local Gaussian splat) shown on the body in a
-Three.js browser UI.
+Spoken Wardrobe (DreamWear): speak a garment description, then see it overlaid on your body in the browser. Default path is local
+(`demo/`: whisper → sd-turbo → MediaPipe overlay). Legacy path: OAK-D + BodyPix + NYU ComfyUI + Rodin/Gaussian 3D in Three.js.
 
-**Status:** paused (last commit 2026-03-25 on branch `gaussian-exploration`; uncommitted lookbook edits
-in the tree). Other branches: `main`, `lookbook-era`, `3d-trying-fix`, `feature/simplified-2d-gallery`.
+**Status:** active (revamp 2026-12 on branch `revamp/2026-12`, unpushed). The new default path is the
+fully local `demo/` (no OAK-D, ComfyUI or Rodin); the `src/modules/*` pipelines are legacy. Plan/progress:
+`PLAN.md`, `PROGRESS.md`; model survey: `MODELS-2026.md`; last run: `REVAMP-REPORT.md`.
+
+## Demo — speak a garment, see it on the body (local, M-series Mac, venv active)
+
+```bash
+cd spoken-wardrobe-minimal
+venv/bin/python demo/run.py                      # fixtures/speech.wav + fixtures/body.mp4 -> output/demo/<ts>/
+venv/bin/python demo/run.py --mic --serve        # speak 10 s, then browser viewer at http://127.0.0.1:8090
+venv/bin/python demo/run.py --text "a green velvet coat" --video my.mp4
+venv/bin/python demo/test_overlay.py             # VERIFY: overlay math self-check (no models, <1 s)
+```
+
+Outputs per run: `garment.png` (RGBA) + `garment.json` (anchors), `overlay.mp4`, `screenshot.jpg`, `timings.json`.
+Viewer: `demo/web/?garment=/output/demo/<ts>/garment.png&video=/fixtures/body.mp4` (or `video=webcam`),
+served from the repo root. It loads MediaPipe JS + model from CDN, so it needs internet.
+
+- Models: `openai/whisper-base` + `stabilityai/sd-turbo` (HF cache), Ollama `llama3.2` (optional; falls back
+  to a template after 15 s), MediaPipe heavy `models/pose_landmarker.task` (gitignored, auto-downloaded).
+- AVOID plain sd-turbo txt2img for garments: it always fills the frame with fabric, so cutout fails. The demo
+  draws a silhouette (`demo/overlay.py` `SILHOUETTE`), fills it with a 1-step texture, and runs img2img at strength 0.6.
+- Calibration knobs: `ANCHORS`, `SMOOTH`, `MIN_VIS` in `demo/overlay.py` (mirrored in `demo/web/index.html`).
+- Do not change the self-check anchors without checking that they stay inside `SILHOUETTE` (the test asserts this).
+
+## Legacy pipelines (OAK-D + NYU ComfyUI + Rodin)
 
 Deep reference (modules, states, config line numbers, pinned stack, outputs): `docs/ARCHITECTURE.md`.
 Gaussian work: `gaussian_test/CONTEXT_RESUME.md`, `gaussian_test/DEVELOPMENT_PLAN.md`,
@@ -39,7 +62,7 @@ cd lookbook && python3 server.py --port 8081                     # lookbook comp
 ## Verify
 
 ```bash
-python verify_setup.py                                           # imports/deps, no hardware
+python verify_setup.py      # imports/deps; currently SEGFAULTS (exit 139) at the depthai BlazePose import, see REVAMP-REPORT.md
 python src/modules/speech_to_clothing_with_rodin_api.py --skip-3d   # end-to-end minus Rodin (needs mic + OAK-D + ComfyUI)
 ```
 
@@ -55,7 +78,7 @@ Component self-tests: `python src/modules/speechRecognition.py`, `comfyui_client
 
 ## Hard constraints / guard rails
 
-- **numpy 1.24.3** — do not upgrade to 2.x; breaks TensorFlow/BodyPix.
+- **numpy 1.x** — `requirements-core.txt` pins 1.24.3, but the venv has 1.26.4 and BodyPix imports fine. Do not upgrade to 2.x; it breaks TensorFlow/BodyPix.
 - tfjs-graph-converter needs the `np.bool` → `np.bool_` patch above (util.py ~line 30) or BodyPix import fails.
 - BodyPix needs RGB — convert BGR frames before inference.
 - Keep pipeline stages sequential; do not parallelize.
@@ -71,4 +94,4 @@ Component self-tests: `python src/modules/speechRecognition.py`, `comfyui_client
 
 ## Staleness canary
 
-If `src/modules/speech_to_clothing_with_rodin_api.py` or `verify_setup.py` no longer exists, this file is stale — re-audit before trusting it.
+If `demo/run.py`, `src/modules/speech_to_clothing_with_rodin_api.py` or `verify_setup.py` no longer exists, this file is stale — re-audit before trusting it.

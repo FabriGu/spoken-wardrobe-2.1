@@ -1,0 +1,13 @@
+{
+  "asr_whisper_base": 6.379,
+  "prompt": 3.104,
+  "sd_turbo_inference_only": 20.917,
+  "garment_sd_turbo_total": 34.45,
+  "cutout": 0.036,
+  "pose_ms_per_frame": 151.4,
+  "frames": 240,
+  "frames_with_pose": 207,
+  "overlay_video": 84.06,
+  "total": 128.073,
+  "device": "Apple M5 / MPS"
+}
