@@ -112,7 +112,7 @@ export class SkinWeightTransfer {
         // 8. Convert to SkinnedMesh and bind to body's skeleton
         const skinnedClothing = this._createSkinnedMesh(
             clothingMesh,
-            bodyMesh.skeleton.clone()  // Clone skeleton for independent control
+            bodyMesh.skeleton  // Share skeleton (not clone) so SkeletalAnimator drives clothing too — from copy/feature/simplified-2d-gallery
         );
 
         // 9. Record performance stats
@@ -557,11 +557,9 @@ export class SkinWeightTransfer {
         // Copy name and other properties
         skinnedClothing.name = clothingMesh.name || 'rigged_clothing';
 
-        // Add root bone to mesh before binding
-        skinnedClothing.add(skeleton.bones[0]);
-
-        // BIND ONCE - this calculates inverse bind matrices
+        // Do NOT reparent skeleton.bones[0] here: that rips it out of the body hierarchy.
         skinnedClothing.bind(skeleton);
+        skinnedClothing.frustumCulled = false;  // skinned bounds don't update
 
         console.log(`[SkinWeightTransfer] Created SkinnedMesh with ${skeleton.bones.length} bones`);
 
