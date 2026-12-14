@@ -12,20 +12,27 @@ fully local `demo/` (no OAK-D, ComfyUI or Rodin); the `src/modules/*` pipelines 
 ```bash
 cd spoken-wardrobe-minimal
 venv/bin/python demo/run.py                      # fixtures/speech.wav + fixtures/body.mp4 -> output/demo/<ts>/
-venv/bin/python demo/run.py --mic --serve        # speak 10 s, then browser viewer at http://127.0.0.1:8090
-venv/bin/python demo/run.py --text "a green velvet coat" --video my.mp4
-venv/bin/python demo/test_overlay.py             # VERIFY: overlay math self-check (no models, <1 s)
+venv/bin/python demo/run.py --serve              # + live viewer at http://127.0.0.1:8090: Speak/Type -> new garment (~10 s, models warm)
+venv/bin/python demo/run.py --text "a green velvet coat" --video my.mp4 --pose lite
+demo/test.sh                                     # VERIFY: unit + e2e (real models, ~1-2 min) + live server + node viewer tests
+FAST=1 demo/test.sh                              # overlay math + node only (<1 s)
 ```
 
 Outputs per run: `garment.png` (RGBA) + `garment.json` (anchors), `overlay.mp4`, `screenshot.jpg`, `timings.json`.
 Viewer: `demo/web/?garment=/output/demo/<ts>/garment.png&video=/fixtures/body.mp4` (or `video=webcam`),
-served from the repo root. It loads MediaPipe JS + model from CDN, so it needs internet.
+served from the repo root. It loads MediaPipe JS + model from CDN, so it needs internet. Speak/Type only work when
+served by `run.py --serve` (POST `/generate` → `output/live/<ts>/`). Viewer math lives in `demo/web/overlay.js`.
 
 - Models: `openai/whisper-base` + `stabilityai/sd-turbo` (HF cache), Ollama `llama3.2` (optional; falls back
-  to a template after 15 s), MediaPipe heavy `models/pose_landmarker.task` (gitignored, auto-downloaded).
+  to a template after 15 s), MediaPipe `models/pose_landmarker_{lite,full,heavy}.task` (gitignored, auto-downloaded; default full: 17 vs 28 ms/frame heavy).
 - AVOID plain sd-turbo txt2img for garments: it always fills the frame with fabric, so cutout fails. The demo
   draws a silhouette (`demo/overlay.py` `SILHOUETTE`), fills it with a 1-step texture, and runs img2img at strength 0.6.
-- Calibration knobs: `ANCHORS`, `SMOOTH`, `MIN_VIS` in `demo/overlay.py` (mirrored in `demo/web/index.html`).
+- Calibration knobs: `ANCHORS`, `SLEEVES`, `REST_ELBOW`, `ARM_WIDTH`, `HAND`, `PERSON`, `SMOOTH`, `MIN_VIS` in
+  `demo/overlay.py` — mirror any change in `demo/web/overlay.js` (both have tests on the same numbers).
+- Garment = torso piece (3-point affine) + sleeve pieces rotated about the shoulder to follow shoulder→elbow; forearms/hands
+  are redrawn on top from the video where the arm capsule AND the PoseLandmarker segmentation mask agree.
+- AVOID occluding with the whole segmentation mask: the torso is "person" too, so the garment vanishes. Capsule ∩ mask only.
+- `python -m http.server` can't seek video (no Range requests): in browser tests wait for `currentTime`, don't set it.
 - Do not change the self-check anchors without checking that they stay inside `SILHOUETTE` (the test asserts this).
 
 ## Legacy pipelines (OAK-D + NYU ComfyUI + Rodin)

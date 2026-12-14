@@ -23,3 +23,13 @@ Goal: one command runs speech → prompt → garment image → body overlay, on 
 5. Self-check `demo/test_overlay.py` (warp/cutout math, no models).
 6. Browser viewer `demo/web/index.html`: webcam or video + garment overlay via MediaPipe JS.
 7. CLAUDE.md to the hygiene bar, REVAMP-REPORT.md.
+
+## Phase 2 (2026-12-14, /goal): suite + REVAMP-REPORT "next 3 steps", test-first
+
+Locked: stdlib `unittest` + `node --test` (no pytest/npm deps), suite = `demo/test.sh`. Viewer math in `demo/web/overlay.js`
+mirrors `demo/overlay.py` with the same test numbers.
+
+8. End-to-end test (`demo/test_e2e.py`): speech fixture → garment → overlay on `fixtures/body.mp4` (45 frames), asserts outputs + timings.
+9. Per-limb warp: sleeves rotate about the shoulder to follow shoulder→elbow (Python + viewer).
+10. Occlusion: forearm/hand capsule ∩ PoseLandmarker segmentation mask redrawn over the garment (Python + viewer).
+11. Speed: models cached per process; `run.py --serve` exposes POST `/generate` (speech or text) for the viewer; pose model `full` by default.
