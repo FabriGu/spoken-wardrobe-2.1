@@ -4,5 +4,5 @@
 set -e
 cd "$(dirname "$0")"
 PY=../venv/bin/python
-if [ -n "$FAST" ]; then "$PY" -m unittest -v test_overlay; else "$PY" -m unittest -v test_overlay test_e2e; fi
+if [ -n "$FAST" ]; then "$PY" -m unittest -v test_overlay; else "$PY" -m unittest -v test_overlay test_e2e test_live; fi
 node --test web/

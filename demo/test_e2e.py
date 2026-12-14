@@ -25,6 +25,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(t["frames"], 45)
         self.assertGreater(t["frames_with_pose"], 0)
         self.assertIn("frames_occluded", t)       # segmentation-mask arm occlusion ran
+        self.assertEqual(t["pose_model"], "full")  # lighter than heavy for rendering
         self.assertIn("jacket", json.loads((out / "garment.json").read_text())["transcript"].lower())
 
 

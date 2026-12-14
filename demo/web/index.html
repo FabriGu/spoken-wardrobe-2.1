@@ -8,7 +8,8 @@
   body { margin: 0; background: #111; color: #eee; font: 14px system-ui, sans-serif; display: grid; place-items: center; min-height: 100vh; }
   canvas { max-width: 96vw; max-height: 80vh; background: #000; }
   canvas.mirror { transform: scaleX(-1); }
-  #bar { margin: 8px; display: flex; gap: 12px; align-items: center; }
+  #bar { margin: 8px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; max-width: 96vw; }
+  #status { flex-basis: 100%; }
   video { display: none; }
 </style>
 </head>
@@ -18,6 +19,8 @@
   <div id="bar">
     <span id="status" role="status">loading…</span>
     <button id="shot">Save screenshot</button>
+    <button id="speak" hidden>Speak (10 s)</button>
+    <form id="type" hidden><input id="desc" aria-label="Describe a garment" placeholder="or type: a green velvet coat"> <button>Make</button></form>
   </div>
 </main>
 <video id="vid" muted loop playsinline></video>
@@ -37,10 +40,15 @@ function fail(msg) { status.textContent = "Error: " + msg; throw new Error(msg);
 if (!garmentUrl) fail("missing ?garment=… (run: venv/bin/python demo/run.py --serve)");
 
 // garment.json (written by run.py next to garment.png) holds the rig: anchors, torso columns, sleeves
-const meta = await fetch(garmentUrl.replace(/garment\.png$/, "garment.json")).then(r => r.ok ? r.json() : fail("garment.json not found"));
-const garment = new Image();
-garment.src = garmentUrl;
-await garment.decode().catch(() => fail("cannot load " + garmentUrl));
+let meta, garment;
+async function loadGarment(url) {
+  const m = await fetch(url.replace(/garment\.png$/, "garment.json")).then(r => r.ok ? r.json() : fail("garment.json not found"));
+  const img = new Image();
+  img.src = url;
+  await img.decode().catch(() => fail("cannot load " + url));
+  [meta, garment] = [m, img];   // swap both at once so the render loop never mixes them
+}
+await loadGarment(garmentUrl);
 
 if (videoSrc === "webcam") {
   video.srcObject = await navigator.mediaDevices.getUserMedia({ video: true }).catch(e => fail("webcam: " + e.message));
@@ -72,11 +80,43 @@ function loop() {
     if (dst && next && seg && seg.width === w) drawArms(ctx, video, seg.getAsFloat32Array(), next, seg.width, seg.height);
     res.segmentationMasks?.forEach(m => m.close());
     frames++;
-    status.textContent = `${meta.description} · ${(1000 * frames / (performance.now() - t0)).toFixed(0)} fps`;
+    status.textContent = `${meta.description} · ${(1000 * frames / (performance.now() - t0)).toFixed(0)} fps` +
+      (status.dataset.live ? ` · ${status.dataset.live}` : "");
   }
   requestAnimationFrame(loop);
 }
 loop();
+
+// Live mode (run.py --serve): POST speech or text to /generate; the server keeps the models loaded.
+const RECORD_SECONDS = 10;   // same fixed clip length as run.py --mic
+let busy = false;
+async function generate(body, type) {
+  if (busy) return;
+  busy = true;
+  const t = performance.now();
+  try {
+    status.dataset.live = "generating…";
+    const r = await fetch("/generate", { method: "POST", headers: { "Content-Type": type }, body });
+    const res = await r.json();
+    if (!r.ok) throw new Error(res.error || r.status);
+    await loadGarment(res.garment);
+    status.dataset.live = `new garment in ${((performance.now() - t) / 1000).toFixed(1)} s ("${res.transcript}")`;
+  } catch (e) { status.dataset.live = "generate failed: " + e.message; }
+  busy = false;
+}
+const speak = document.getElementById("speak"), form = document.getElementById("type");
+if (location.protocol.startsWith("http")) { speak.hidden = form.hidden = false; }
+form.onsubmit = e => { e.preventDefault(); const text = document.getElementById("desc").value.trim(); if (text) generate(JSON.stringify({ text }), "application/json"); };
+speak.onclick = async () => {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(e => { status.dataset.live = "mic: " + e.message; });
+  if (!stream) return;
+  const rec = new MediaRecorder(stream), chunks = [];
+  rec.ondataavailable = e => chunks.push(e.data);
+  rec.onstop = () => { stream.getTracks().forEach(t => t.stop()); generate(new Blob(chunks), rec.mimeType || "audio/webm"); };
+  rec.start();
+  status.dataset.live = `recording ${RECORD_SECONDS} s — describe a garment`;
+  setTimeout(() => rec.stop(), RECORD_SECONDS * 1000);
+};
 
 document.getElementById("shot").onclick = () => {
   const a = document.createElement("a");

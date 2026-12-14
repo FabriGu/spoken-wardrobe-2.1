@@ -8,10 +8,12 @@ Writes output/demo/<timestamp>/{garment.png, garment.json, overlay.mp4, screensh
 Everything runs locally (whisper-base, Ollama llama3.2 if running, sd-turbo on MPS, MediaPipe).
 """
 import argparse
+import functools
 import json
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 import webbrowser
@@ -26,9 +28,9 @@ from overlay import (body_anchors, composite, cutout, garment_kind, garment_rig,
                      occlude, silhouette_mask, smooth)  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-POSE_MODEL = ROOT / "models" / "pose_landmarker.task"
 POSE_URL = ("https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
-            "pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task")
+            "pose_landmarker_{0}/float16/latest/pose_landmarker_{0}.task")
+POSE_DEFAULT = "full"  # heavy: ~2x the ms/frame for little visible gain on a 2D overlay
 OLLAMA = "http://localhost:11434"
 SR = 16000
 RECORD_SECONDS = 10   # fixed length: Whisper behaves best on consistent clips (project rule)
@@ -48,9 +50,10 @@ def timed(name):
     return T()
 
 
-def load_audio(path):
-    out = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "f32le", "-ac", "1",
-                          "-ar", str(SR), "-"], capture_output=True, check=True)
+def load_audio(path=None, data=None):
+    """File path or raw bytes (wav/webm/ogg from the browser) -> 16 kHz mono float32, via ffmpeg."""
+    out = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path) if path else "pipe:0", "-f", "f32le",
+                          "-ac", "1", "-ar", str(SR), "-"], input=data, capture_output=True, check=True)
     return np.frombuffer(out.stdout, np.float32)
 
 
@@ -62,10 +65,14 @@ def record_mic():
     return audio[:, 0]
 
 
-def transcribe(audio):
+@functools.cache   # models load once per process: --serve keeps them warm between requests
+def asr_model():
     from transformers import pipeline
-    asr = pipeline("automatic-speech-recognition", model="openai/whisper-base", device="cpu")
-    return asr({"raw": audio, "sampling_rate": SR})["text"].strip()
+    return pipeline("automatic-speech-recognition", model="openai/whisper-base", device="cpu")
+
+
+def transcribe(audio):
+    return asr_model()({"raw": audio, "sampling_rate": SR})["text"].strip()
 
 
 def strip_filler(text):
@@ -92,18 +99,25 @@ def describe_garment(transcript):
         return strip_filler(transcript), "template"
 
 
-def generate_garment(desc, kind, size=512):
-    """sd-turbo: 1-step fabric close-up -> paste into a garment silhouette on white -> 4-step img2img
-    (strength 0.6) so it gains collar/seams/buttons but keeps the silhouette."""
+@functools.cache
+def sd_models():
     import torch
     from diffusers import AutoPipelineForImage2Image, AutoPipelineForText2Image
-    from PIL import Image
     device = "mps" if torch.backends.mps.is_available() else "cpu"
     t2i = AutoPipelineForText2Image.from_pretrained(
         "stabilityai/sd-turbo", torch_dtype=torch.float16 if device == "mps" else torch.float32).to(device)
     i2i = AutoPipelineForImage2Image.from_pipe(t2i)
     for p in (t2i, i2i):
         p.set_progress_bar_config(disable=True)
+    return t2i, i2i
+
+
+def generate_garment(desc, kind, size=512):
+    """sd-turbo: 1-step fabric close-up -> paste into a garment silhouette on white -> 4-step img2img
+    (strength 0.6) so it gains collar/seams/buttons but keeps the silhouette."""
+    import torch
+    from PIL import Image
+    t2i, i2i = sd_models()
     gen = lambda: torch.Generator("cpu").manual_seed(SEED)  # noqa: E731
     t = time.perf_counter()
     tex = np.array(t2i(f"close-up fabric of a {desc}", num_inference_steps=1, guidance_scale=0.0,
@@ -117,21 +131,23 @@ def generate_garment(desc, kind, size=512):
     return np.array(img.convert("RGB")), mask, prompt
 
 
-def pose_landmarker():
+def pose_landmarker(name=POSE_DEFAULT):
     import mediapipe as mp
     from mediapipe.tasks.python import BaseOptions, vision
-    if not POSE_MODEL.exists():
-        POSE_MODEL.parent.mkdir(exist_ok=True)
-        print(f"  downloading {POSE_URL}")
-        urllib.request.urlretrieve(POSE_URL, POSE_MODEL)
-    opts = vision.PoseLandmarkerOptions(base_options=BaseOptions(model_asset_path=str(POSE_MODEL)),
+    model = ROOT / "models" / f"pose_landmarker_{name}.task"
+    if not model.exists():
+        model.parent.mkdir(exist_ok=True)
+        print(f"  downloading {POSE_URL.format(name)}")
+        urllib.request.urlretrieve(POSE_URL.format(name), model)
+    opts = vision.PoseLandmarkerOptions(base_options=BaseOptions(model_asset_path=str(model)),
                                         running_mode=vision.RunningMode.VIDEO, num_poses=1,
                                         output_segmentation_masks=True)
     return mp, vision.PoseLandmarker.create_from_options(opts)
 
 
-def overlay_video(video, rgba, rig, out_path, caption, max_frames=0):
-    mp, landmarker = pose_landmarker()
+def overlay_video(video, rgba, rig, out_path, caption, max_frames=0, pose=POSE_DEFAULT):
+    mp, landmarker = pose_landmarker(pose)
+    timings["pose_model"] = pose
     cap = cv2.VideoCapture(str(video))
     if not cap.isOpened():
         raise FileNotFoundError(f"cannot open video {video}")
@@ -179,13 +195,84 @@ def overlay_video(video, rgba, rig, out_path, caption, max_frames=0):
     return frames[i // 2]
 
 
-def serve(out_dir, video):
-    import functools
+def make_garment(transcript, out_dir):
+    """transcript -> LLM prompt -> sd-turbo garment -> cutout; writes garment.png/json + garment_raw.png."""
+    with timed("prompt"):
+        desc, prompt_src = describe_garment(transcript)
+    print(f"Garment ({prompt_src}): {desc}")
+    kind = garment_kind(desc + " " + transcript)
+    with timed("garment_sd_turbo_total"):
+        rgb, mask, sd_prompt = generate_garment(desc, kind)
+    cv2.imwrite(str(out_dir / "garment_raw.png"), rgb[:, :, ::-1])
+    with timed("cutout"):
+        rgba = cutout(rgb)
+        # keep only what's inside the (slightly grown) silhouette
+        grown = cv2.GaussianBlur(cv2.dilate(mask, np.ones((9, 9), np.uint8)), (7, 7), 0)
+        rgba[:, :, 3] = np.minimum(rgba[:, :, 3], grown)
+        rig = garment_rig(kind, rgb.shape[0])
+    cv2.imwrite(str(out_dir / "garment.png"), rgba[:, :, [2, 1, 0, 3]])
+    (out_dir / "garment.json").write_text(json.dumps({
+        "transcript": transcript, "description": desc, "prompt_source": prompt_src,
+        "sd_prompt": sd_prompt, "kind": kind, **rig}, indent=2))
+    return rgba, rig, desc
+
+
+LOCK = threading.Lock()   # ponytail: one generation at a time (one MPS device); a queue if several viewers
+
+
+def live_generate(body, ctype):
+    """POST /generate: JSON {"text": ...} or raw audio bytes -> new garment under output/live/<ts>/."""
+    with LOCK:
+        timings.clear()
+        t0 = time.perf_counter()
+        if ctype.startswith("application/json"):
+            transcript = str(json.loads(body or b"{}").get("text", "")).strip()
+        else:
+            with timed("asr_whisper_base"):
+                transcript = transcribe(load_audio(data=body))
+        if not transcript:
+            raise ValueError("empty transcript: say or type a garment")
+        out_dir = ROOT / "output/live" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        out_dir.mkdir(parents=True)
+        make_garment(transcript, out_dir)
+        timings["total"] = round(time.perf_counter() - t0, 3)
+        (out_dir / "timings.json").write_text(json.dumps(timings, indent=2))
+        return {"garment": f"/{out_dir.relative_to(ROOT)}/garment.png", "transcript": transcript,
+                "timings": dict(timings)}
+
+
+def make_server(port):
     import http.server
-    import threading
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, directory=str(ROOT), **kw)
+
+        def do_POST(self):
+            if self.path != "/generate":
+                return self.send_error(404)
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > 20_000_000:
+                return self.send_error(413, "audio too large")
+            try:
+                res, code = live_generate(self.rfile.read(n), self.headers.get("Content-Type", "")), 200
+            except (ValueError, subprocess.CalledProcessError) as e:   # bad JSON / empty / undecodable audio
+                res, code = {"error": str(e)}, 400
+            except Exception as e:  # noqa: BLE001 - report model failures to the viewer instead of hanging it
+                res, code = {"error": f"{e.__class__.__name__}: {e}"}, 500
+            data = json.dumps(res).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    return http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+
+
+def serve(out_dir, video):
     port = 8090
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(ROOT))
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
+    srv = make_server(port)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     rel = out_dir.relative_to(ROOT)
     try:
@@ -194,7 +281,8 @@ def serve(out_dir, video):
         print(f"  {video} is outside the repo; viewer will use the webcam")
         vid = "webcam"
     url = f"http://127.0.0.1:{port}/demo/web/?garment=/{rel}/garment.png&video={vid}"
-    print(f"\nBrowser viewer: {url}\n(add &video=webcam for the live camera; Ctrl-C to stop)")
+    print(f"\nBrowser viewer: {url}\n(add &video=webcam for the live camera; Speak/Type there for a new garment,"
+          " models stay loaded; Ctrl-C to stop)")
     webbrowser.open(url)
     try:
         threading.Event().wait()
@@ -214,6 +302,7 @@ def main():
     ap.add_argument("--video", default=str(ROOT / "fixtures/body.mp4"))
     ap.add_argument("--serve", action="store_true", help="open the browser viewer afterwards")
     ap.add_argument("--out", help="output dir (default output/demo/<timestamp>)")
+    ap.add_argument("--pose", default=POSE_DEFAULT, choices=["lite", "full", "heavy"], help="MediaPipe pose model")
     ap.add_argument("--max-frames", type=int, default=0, help="stop after N video frames (0 = all)")
     args = ap.parse_args()
 
@@ -230,27 +319,10 @@ def main():
     if not transcript:
         sys.exit("Empty transcript — nothing to generate. Speak louder or pass --text.")
 
-    with timed("prompt"):
-        desc, prompt_src = describe_garment(transcript)
-    print(f"Garment ({prompt_src}): {desc}")
-
-    kind = garment_kind(desc + " " + transcript)
-    with timed("garment_sd_turbo_total"):
-        rgb, mask, sd_prompt = generate_garment(desc, kind)
-    cv2.imwrite(str(out_dir / "garment_raw.png"), rgb[:, :, ::-1])
-    with timed("cutout"):
-        rgba = cutout(rgb)
-        # keep only what's inside the (slightly grown) silhouette
-        grown = cv2.GaussianBlur(cv2.dilate(mask, np.ones((9, 9), np.uint8)), (7, 7), 0)
-        rgba[:, :, 3] = np.minimum(rgba[:, :, 3], grown)
-        rig = garment_rig(kind, rgb.shape[0])
-    cv2.imwrite(str(out_dir / "garment.png"), rgba[:, :, [2, 1, 0, 3]])
-    (out_dir / "garment.json").write_text(json.dumps({
-        "transcript": transcript, "description": desc, "prompt_source": prompt_src,
-        "sd_prompt": sd_prompt, "kind": kind, **rig}, indent=2))
+    rgba, rig, desc = make_garment(transcript, out_dir)
 
     with timed("overlay_video"):
-        shot = overlay_video(args.video, rgba, rig, out_dir / "overlay.mp4", desc, args.max_frames)
+        shot = overlay_video(args.video, rgba, rig, out_dir / "overlay.mp4", desc, args.max_frames, args.pose)
     cv2.imwrite(str(out_dir / "screenshot.jpg"), shot)
 
     timings["total"] = round(time.perf_counter() - t0, 3)
